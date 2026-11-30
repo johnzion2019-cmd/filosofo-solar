@@ -264,6 +264,16 @@ describe("Deye Cloud client", () => {
     expect(daily.energy[0]).toMatchObject({ period: "2026-11-28", grain: "day", loadKwh: 45.2, productionKwh: 52.1 });
   });
 
+
+  it("parses daily station history from an epoch timestamp in the plant timezone", () => {
+    const daily = parseStationHistory(
+      { stationDataItems: [{ timeStamp: 1_795_996_800_000, consumptionValue: 48.3, generationValue: 51 }] },
+      2,
+    );
+    expect(daily.energy[0]).toMatchObject({ period: "2026-11-30", grain: "day", loadKwh: 48.3, productionKwh: 51 });
+  });
+
+
   it("keeps the monthly station history window inside 12 months", () => {
     const now = Date.UTC(2026, 10, 30, 2, 58, 0); // 6:58 PM PT Nov 29 / 10:58 AM PHT Nov 30
     const range = stationMonthlyHistoryRange(now, "Asia/Manila");

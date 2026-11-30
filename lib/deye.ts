@@ -628,9 +628,19 @@ function historyPeriodFromRow(row: Record<string, unknown>, wanted: "day" | "mon
   }
   const raw = String(row.timeStamp ?? row.timestamp ?? row.time ?? row.date ?? "");
   const match = raw.match(/(\d{4})-(\d{2})(?:-(\d{2}))?/);
-  if (!match) return null;
-  const grain = wanted === "day" && match[3] ? "day" : "month";
-  return { grain, period: grain === "day" ? `${match[1]}-${match[2]}-${match[3]}` : `${match[1]}-${match[2]}` };
+  if (match) {
+    const grain = wanted === "day" && match[3] ? "day" : "month";
+    return { grain, period: grain === "day" ? `${match[1]}-${match[2]}-${match[3]}` : `${match[1]}-${match[2]}` };
+  }
+  const ts = stampFrom(row);
+  if (ts == null) return null;
+  const ymd = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Manila",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date(ts));
+  return wanted === "day" ? { grain: "day", period: ymd } : { grain: "month", period: ymd.slice(0, 7) };
 }
 
 export function parseStationHistory(body: unknown, granularity: number): { power: HistoryPowerPoint[]; energy: HistoryEnergyPoint[] } {
