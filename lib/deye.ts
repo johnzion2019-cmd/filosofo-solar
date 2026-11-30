@@ -269,6 +269,9 @@ function asArray(body: unknown, keys: string[]): Record<string, unknown>[] {
     const value = record[key];
     if (Array.isArray(value)) return value.filter((item) => item && typeof item === "object") as Record<string, unknown>[];
   }
+  const nested = record.data;
+  if (nested && typeof nested === "object" && !Array.isArray(nested)) return asArray(nested, keys);
+  if (Array.isArray(nested)) return nested.filter((item) => item && typeof item === "object") as Record<string, unknown>[];
   return [];
 }
 
@@ -426,6 +429,14 @@ export function stationDailyHistoryRange(now: number, timeZone: string): { start
   return {
     startAt: zonedParts(now - 28 * 86_400_000, timeZone).ymd,
     endAt: zonedParts(now + 86_400_000, timeZone).ymd,
+  };
+}
+
+export function stationMonthlyHistoryRange(now: number, timeZone: string): { startAt: string; endAt: string } {
+  // Granularity 3 requires YYYY-MM, and Deye rejects windows longer than 12 months.
+  return {
+    startAt: zonedParts(now - 330 * 86_400_000, timeZone).ymd.slice(0, 7),
+    endAt: zonedParts(now, timeZone).ymd.slice(0, 7),
   };
 }
 
@@ -600,6 +611,28 @@ function stampFrom(row: Record<string, unknown>): number | null {
   return null;
 }
 
+
+function historyPeriodFromRow(row: Record<string, unknown>, wanted: "day" | "month"): { period: string; grain: "day" | "month" } | null {
+  const year = num(row.year);
+  const month = num(row.month);
+  const day = num(row.day);
+  if (year != null && month != null) {
+    const grain = wanted === "day" && day != null ? "day" : "month";
+    return {
+      grain,
+      period:
+        grain === "day"
+          ? `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`
+          : `${year}-${String(month).padStart(2, "0")}`,
+    };
+  }
+  const raw = String(row.timeStamp ?? row.timestamp ?? row.time ?? row.date ?? "");
+  const match = raw.match(/(\d{4})-(\d{2})(?:-(\d{2}))?/);
+  if (!match) return null;
+  const grain = wanted === "day" && match[3] ? "day" : "month";
+  return { grain, period: grain === "day" ? `${match[1]}-${match[2]}-${match[3]}` : `${match[1]}-${match[2]}` };
+}
+
 export function parseStationHistory(body: unknown, granularity: number): { power: HistoryPowerPoint[]; energy: HistoryEnergyPoint[] } {
   const rows = asArray(body, ["stationDataItems", "dataList", "list", "items"]);
   const power: HistoryPowerPoint[] = [];
@@ -623,15 +656,9 @@ export function parseStationHistory(body: unknown, granularity: number): { power
       });
       continue;
     }
-    const year = num(row.year);
-    const month = num(row.month);
-    const day = num(row.day);
-    if (year == null || month == null) continue;
-    const grain = granularity === 2 && day != null ? "day" : "month";
-    const period =
-      grain === "day"
-        ? `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`
-        : `${year}-${String(month).padStart(2, "0")}`;
+    const dated = historyPeriodFromRow(row, granularity === 2 ? "day" : "month");
+    if (!dated) continue;
+    const { period, grain } = dated;
     energy.push({
       period,
       grain,
@@ -755,12 +782,12 @@ export class DeyeClient {
     return this.call("/device/latest", { deviceList: [deviceSn] });
   }
 
-  async deviceHistory(deviceSn: string, startAt: string, measurePoints: string[] = DEVICE_HISTORY_POINTS): Promise<Record<string, unknown>> {
+  async deviceHistory(deviceSn: string, startAt: string, measurePoints: string[] = DEVICE_HISTORY_POINTS, endAt = startAt): Promise<Record<string, unknown>> {
     try {
-      return await this.call("/device/history", { deviceSn, granularity: 1, startAt, measurePoints });
+      return await this.call("/device/history", { deviceSn, granularity: 1, startAt, endAt, measurePoints });
     } catch (error) {
       if (measurePoints.length > 1 && error instanceof DeyeError && !error.auth) {
-        return this.call("/device/history", { deviceSn, granularity: 1, startAt, measurePoints: ["SOC"] });
+        return this.call("/device/history", { deviceSn, granularity: 1, startAt, endAt, measurePoints: ["SOC"] });
       }
       throw error;
     }

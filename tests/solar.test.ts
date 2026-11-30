@@ -7,7 +7,7 @@ import { batteryFlowState, estimateBatteryRuntime, formatBatteryChip, formatBatt
 import { applySettings, ensureDefaults } from "@/lib/config";
 import { openDatabase } from "@/lib/db";
 import { FILOSOFO_SIM, cloudFactor, demoNow, pvPowerW, simulateStep } from "@/lib/demo";
-import { dailyEnergyFromDeye, parseDeviceHistory, parseStationHistory, resolveDeyeBaseUrl, sampleFromDeye, stationDailyHistoryRange } from "@/lib/deye";
+import { dailyEnergyFromDeye, parseDeviceHistory, parseStationHistory, resolveDeyeBaseUrl, sampleFromDeye, stationDailyHistoryRange, stationMonthlyHistoryRange } from "@/lib/deye";
 import { formatKw, formatPowerParts } from "@/lib/format";
 import { hasPvStringData, pvStringsFromSample, stringPowerWatts } from "@/lib/pv-strings";
 import { allowIngest, parseIngestBody } from "@/lib/ingest";
@@ -248,6 +248,29 @@ describe("Deye Cloud client", () => {
     expect(range.startAt).toBe("2026-10-31");
     expect(range.endAt).toBe("2026-11-29");
   });
+
+
+  it("parses daily station history from a date stamp when year/month/day are missing", () => {
+    const daily = parseStationHistory(
+      {
+        data: {
+          stationDataItems: [
+            { timeStamp: "2026-11-28", consumptionValue: 45.2, generationValue: 52.1, purchaseValue: 0, chargeValue: 12 },
+          ],
+        },
+      },
+      2,
+    );
+    expect(daily.energy[0]).toMatchObject({ period: "2026-11-28", grain: "day", loadKwh: 45.2, productionKwh: 52.1 });
+  });
+
+  it("keeps the monthly station history window inside 12 months", () => {
+    const now = Date.UTC(2026, 10, 30, 2, 58, 0); // 6:58 PM PT Nov 29 / 10:58 AM PHT Nov 30
+    const range = stationMonthlyHistoryRange(now, "Asia/Manila");
+    expect(range.startAt).toBe("2026-01");
+    expect(range.endAt).toBe("2026-11");
+  });
+
 
 });
 
