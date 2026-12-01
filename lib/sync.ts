@@ -444,7 +444,11 @@ export async function inspectDeyeHistoryMeta(db: AppDb): Promise<Record<string, 
   const cfg = getConfig(db);
   if (!cfg.deyeConfigured) throw new DeyeError("Deye Cloud credentials are not configured");
   const client = clientFor(db, cfg);
-  const stationId = cfg.deyeStationId;
+  let stationId = cfg.deyeStationId;
+  if (!stationId) {
+    const stations = await client.stationList();
+    if (stations.length === 1) stationId = String(stations[0].id);
+  }
   if (!stationId) throw new DeyeError("No Deye station is configured");
   const now = Date.now();
   const dailyRange = stationDailyHistoryRange(now, cfg.timeZone);
