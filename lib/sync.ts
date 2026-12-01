@@ -366,3 +366,98 @@ export async function ensureDeyeDailyHistory(
   globalForHistory.filosofoDailySync = state;
   return inflight;
 }
+
+const HISTORY_ROW_FIELDS = [
+  "year",
+  "month",
+  "day",
+  "timeStamp",
+  "timestamp",
+  "time",
+  "date",
+  "collectionTime",
+  "generationValue",
+  "consumptionValue",
+  "chargeValue",
+  "dischargeValue",
+  "purchaseValue",
+  "gridValue",
+  "batterySoc",
+  "batterySOC",
+] as const;
+
+function summarizeHistoryBody(body: Record<string, unknown>, granularity: number) {
+  const topKeys = Object.keys(body).filter((key) => !/token|secret|password|email|authorization|auth/i.test(key));
+  const nested = body.data && typeof body.data === "object" && !Array.isArray(body.data) ? (body.data as Record<string, unknown>) : null;
+  const candidates = [body, nested].filter(Boolean) as Record<string, unknown>[];
+  let rows: Record<string, unknown>[] = [];
+  for (const candidate of candidates) {
+    for (const key of ["stationDataItems", "dataList", "list", "items"]) {
+      const value = candidate[key];
+      if (Array.isArray(value)) {
+        rows = value.filter((item) => item && typeof item === "object") as Record<string, unknown>[];
+        break;
+      }
+    }
+    if (rows.length) break;
+  }
+  const rowKeys = rows[0] ? Object.keys(rows[0]) : [];
+  const typeOf = (value: unknown): string => (value == null ? "null" : Array.isArray(value) ? "array" : typeof value);
+  const fieldTypes: Record<string, string> = {};
+  for (const field of ["year", "month", "day", "timeStamp", "timestamp", "time", "date", "collectionTime"]) {
+    const present = rows.filter((row) => row[field] != null).length;
+    if (present) fieldTypes[field] = `${typeOf(rows.find((row) => row[field] != null)?.[field])} x${present}`;
+  }
+  const parsed = parseStationHistory(body, granularity);
+  const energy = parsed.energy;
+  const days = energy.filter((row) => row.grain === "day");
+  const months = energy.filter((row) => row.grain === "month");
+  return {
+    topKeys,
+    dataKeys: nested ? Object.keys(nested) : [],
+    wrappedInData: Boolean(nested),
+    rowCount: rows.length,
+    rowKeys,
+    fieldTypes,
+    parsedDays: days.length,
+    parsedMonths: months.length,
+    firstPeriod: energy[0]?.period ?? null,
+    lastPeriod: energy[energy.length - 1]?.period ?? null,
+    daysWithConsumption: days.filter((row) => (row.loadKwh ?? 0) > 0).length,
+    sampleRows: rows.slice(0, 3).map((row) => {
+      const out: Record<string, unknown> = {};
+      for (const field of HISTORY_ROW_FIELDS) {
+        if (row[field] != null) out[field] = row[field];
+      }
+      return out;
+    }),
+    sanitizedEnergy: energy.map((row) => ({
+      period: row.period,
+      grain: row.grain,
+      productionKwh: row.productionKwh ?? 0,
+      loadKwh: row.loadKwh ?? 0,
+    })),
+  };
+}
+
+export async function inspectDeyeHistoryMeta(db: AppDb): Promise<Record<string, unknown>> {
+  const cfg = getConfig(db);
+  if (!cfg.deyeConfigured) throw new DeyeError("Deye Cloud credentials are not configured");
+  const client = clientFor(db, cfg);
+  const stationId = cfg.deyeStationId;
+  if (!stationId) throw new DeyeError("No Deye station is configured");
+  const now = Date.now();
+  const dailyRange = stationDailyHistoryRange(now, cfg.timeZone);
+  const monthlyRange = stationMonthlyHistoryRange(now, cfg.timeZone);
+  const dailyBody = await client.stationHistory(Number(stationId), 2, dailyRange.startAt, dailyRange.endAt);
+  const monthlyBody = await client.stationHistory(Number(stationId), 3, monthlyRange.startAt, monthlyRange.endAt);
+  return {
+    ok: true,
+    timeZone: cfg.timeZone,
+    dailyRange,
+    monthlyRange,
+    daily: summarizeHistoryBody(dailyBody, 2),
+    monthly: summarizeHistoryBody(monthlyBody, 3),
+  };
+}
+
