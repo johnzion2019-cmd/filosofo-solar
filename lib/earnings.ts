@@ -197,6 +197,13 @@ function fromLive(period: string, energy: EnergyTotals, tariffPhp: number, feedI
   };
 }
 
+function hasLiveEnergy(energy: EnergyTotals | undefined): boolean {
+  if (!energy) return false;
+  return [energy.productionKwh, energy.loadKwh, energy.chargeKwh, energy.dischargeKwh, energy.importKwh, energy.exportKwh].some(
+    (value) => Number.isFinite(value) && value > 0,
+  );
+}
+
 function mergeMonth(seed: SeededMonthlyEarnings, live: MonthlyEarnings): MonthlyEarnings {
   const consumption = Math.max(seed.consumptionSavingsPhp, live.consumptionSavingsPhp);
   const feedIn = Math.max(seed.feedInEarningsPhp, live.feedInEarningsPhp);
@@ -253,8 +260,15 @@ export function buildEarningsReport(input: {
       const seed = SEEDED_MONTHLY_EARNINGS.find((month) => month.period === period);
       const liveEnergy = liveMonths[period];
       const live = liveEnergy ? fromLive(period, liveEnergy, tariffPhp, feedInRatePhp) : null;
-      // Closed historical months stay on John's verified Deye Cloud totals.
-      if (seed && period < currentPeriod) return fromSeed(seed, "seeded");
+      // Prefer Deye Cloud history for completed and current months alike.
+      // The seeded figures are only a fallback: they are used when Deye has no
+      // data for the month, or when the live figure is lower than the seeded
+      // one (e.g. only part of the month's daily rows are cached and the
+      // official monthly row is missing), so a month never shrinks.
+      if (seed && live && hasLiveEnergy(liveEnergy)) {
+        if (live.totalPhp >= seed.totalPhp) return live;
+        return fromSeed(seed, "seeded");
+      }
       if (seed && live) return mergeMonth(seed, live);
       if (seed) return fromSeed(seed, "seeded");
       if (live) return live;

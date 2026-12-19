@@ -578,8 +578,70 @@ describe("earnings", () => {
     const november = report.monthly.find((month) => month.period === "2026-11");
     expect(november?.consumptionSavingsPhp).toBe(21450);
     expect(november?.chargedEnergyKwh).toBe(560);
-    expect(november?.source).toBe("seeded+live");
+    expect(november?.source).toBe("live");
     expect(report.lifetimeTotalPhp).toBe(66488.16);
+  });
+
+  it("uses live Deye monthly totals for completed months after the month rolls over", () => {
+    const now = zonedTimeToUtc({ year: 2026, month: 12, day: 20, hour: 5, minute: 0 }, "Asia/Manila");
+    const report = buildEarningsReport({
+      today: { ...empty, loadKwh: 9.9 },
+      now,
+      timeZone: "Asia/Manila",
+      tariffPhp: 16.5,
+      feedInRatePhp: 0,
+      liveMonths: {
+        "2026-11": { ...empty, loadKwh: 1606.5, productionKwh: 1600 },
+        "2026-12": { ...empty, loadKwh: 747.5, productionKwh: 755.6, chargeKwh: 374.9 },
+      },
+      accrueLiveMonths: true,
+    });
+    const november = report.monthly.find((month) => month.period === "2026-11");
+    expect(november?.totalPhp).toBe(26507.25);
+    expect(november?.source).toBe("live");
+    // Months without live Deye data keep their seeded values.
+    expect(report.monthly.find((month) => month.period === "2026-08")?.totalPhp).toBe(6405.95);
+    expect(report.monthly.find((month) => month.period === "2026-12")?.totalPhp).toBe(12333.75);
+    expect(report.lifetimeTotalPhp).toBe(83879.16);
+  });
+
+  it("keeps the seeded value when the live figure for a month is only partial", () => {
+    const now = zonedTimeToUtc({ year: 2026, month: 12, day: 20, hour: 5, minute: 0 }, "Asia/Manila");
+    const report = buildEarningsReport({
+      today: empty,
+      now,
+      timeZone: "Asia/Manila",
+      tariffPhp: 16.5,
+      liveMonths: { "2026-11": { ...empty, loadKwh: 449.8 } },
+      accrueLiveMonths: true,
+    });
+    const november = report.monthly.find((month) => month.period === "2026-11");
+    expect(november?.totalPhp).toBe(20530.06);
+    expect(november?.source).toBe("seeded");
+  });
+
+  it("keeps December on live Deye data once January starts", () => {
+    const now = zonedTimeToUtc({ year: 2027, month: 1, day: 3, hour: 5, minute: 0 }, "Asia/Manila");
+    const report = buildEarningsReport({
+      today: empty,
+      now,
+      timeZone: "Asia/Manila",
+      tariffPhp: 16.5,
+      liveMonths: {
+        "2026-11": { ...empty, loadKwh: 1606.5 },
+        "2026-12": { ...empty, loadKwh: 1200 },
+        "2027-01": { ...empty, loadKwh: 50 },
+      },
+      accrueLiveMonths: true,
+    });
+    expect(report.monthly.map((month) => [month.period, month.totalPhp, month.source])).toEqual([
+      ["2026-08", 6405.95, "seeded"],
+      ["2026-09", 16748.6, "seeded"],
+      ["2026-10", 21883.61, "seeded"],
+      ["2026-11", 26507.25, "live"],
+      ["2026-12", 19800, "live"],
+      ["2027-01", 825, "live"],
+    ]);
   });
 
   it("does not let demo history overwrite verified closed months", () => {
