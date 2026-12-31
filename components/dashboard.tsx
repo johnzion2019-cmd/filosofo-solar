@@ -28,6 +28,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { DashboardData } from "@/components/models";
 import type { SolarForecast } from "@/lib/forecast";
+import { monthTitle } from "@/lib/earnings";
 import { batteryFlowLabel, batteryFlowState, formatBatteryChip } from "@/lib/battery";
 import { plantHeroPeriod, type HeroPeriod } from "@/lib/house-hero";
 import type { Payback } from "@/lib/payback";
@@ -180,6 +181,7 @@ export function DashboardView() {
         <div className="flex flex-col gap-3">
           <SavingsCard data={data} />
           <BillCard data={data} />
+          <PreviousGridImportCard data={data} />
         </div>
         <div className="lg:col-span-2">
           <HealthCard data={data} />
@@ -695,9 +697,42 @@ function EarningsCard({ data }: { data: DashboardData }) {
                 <Split label="Feed-In Earnings" value={formatPeso(month.feedInEarningsPhp)} />
                 <Split label="Total Earnings" value={formatPeso(month.totalPhp)} accent />
                 {month.chargedEnergyKwh != null ? <Split label="Charged Energy" value={`${formatKwh1(month.chargedEnergyKwh)} kWh`} /> : null}
+                <Split
+                  label={month.importSource === "demo" ? "Grid Import (Demo)" : month.importComplete === false && month.importKwh != null ? "Grid Import (partial)" : "Grid Import"}
+                  value={month.importKwh != null ? `${formatKwh1(month.importKwh)} kWh · ${formatPeso(month.importCostPhp ?? 0)}` : "Unavailable"}
+                />
               </dl>
             </div>
           ) : null}
+          <div className="mt-3 overflow-x-auto rounded-2xl bg-black/25 p-3">
+            <div className="mb-2 text-[11px] font-semibold tracking-wide text-amber-300">
+              GRID IMPORT BY CALENDAR MONTH{data.gridImport?.source === "demo" ? " · DEMO DATA" : ""}
+            </div>
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="text-left text-xs text-muted-foreground">
+                  <th className="pb-2 font-normal">Month</th>
+                  <th className="pb-2 text-right font-normal">Import</th>
+                  <th className="pb-2 text-right font-normal">Cost</th>
+                </tr>
+              </thead>
+              <tbody>
+                {[...monthly].reverse().map((item) => (
+                  <tr key={item.period} className="border-t border-white/8">
+                    <td className="py-2">
+                      <button type="button" onClick={() => setSelectedMonth(item.period)} className="text-left">
+                        {item.title}
+                      </button>
+                    </td>
+                    <td className="tabular py-2 text-right">
+                      {item.importKwh != null ? `${formatKwh1(item.importKwh)} kWh${item.importComplete === false ? " (partial)" : ""}` : "—"}
+                    </td>
+                    <td className="tabular py-2 text-right">{item.importCostPhp != null ? formatPeso(item.importCostPhp) : "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </>
       ) : (
         <>
@@ -735,6 +770,7 @@ function EarningsCard({ data }: { data: DashboardData }) {
                 <Split label="Feed-In Earnings" value={formatPeso(day.feedInEarningsPhp)} />
                 <Split label="Total Earnings" value={formatPeso(day.totalPhp)} accent />
                 <Split label="Energy saved" value={`${formatKwh1(day.selfSuppliedKwh)} kWh`} />
+                <Split label="Grid Import" value={`${formatKwh1(day.importKwh)} kWh · ${formatPeso(day.importKwh * day.tariffPhp)}`} />
               </dl>
             </div>
           ) : null}
@@ -918,6 +954,43 @@ function BillCard({ data }: { data: DashboardData }) {
       <div className="text-xs text-muted-foreground">{formatKwh1(data.cycle.importKwh)} kWh import · {data.cycle.daysElapsed} days</div>
       <div className="mt-1 text-xs text-orange-300">Prediction: {formatPeso(data.cycle.projectedBillPhp)} (avg {data.cycle.avgImportKwhPerDay.toFixed(1)} kWh/day)</div>
       <Progress pct={data.cycle.progressPct} />
+    </CardShell>
+  );
+}
+
+function PreviousGridImportCard({ data }: { data: DashboardData }) {
+  const report = data.gridImport;
+  if (!report) return null;
+  const previous = report.previousCycle;
+  const month = report.previousMonth;
+  const demo = report.source === "demo";
+  const sourceLabel = demo ? "Demo data — simulated, not real" : report.source === "bridge" ? "Source: local bridge" : "Source: Deye Cloud history";
+  return (
+    <CardShell>
+      <div className="text-[11px] font-semibold tracking-wide text-amber-300">LAST CYCLE{demo ? " · DEMO" : ""}</div>
+      <div className="mt-1 text-xs text-muted-foreground">{previous.label}</div>
+      <div className="tabular mt-1 text-3xl font-semibold">{previous.costPhp != null ? formatPeso(previous.costPhp) : "—"}</div>
+      <div className="text-xs text-muted-foreground">
+        {previous.importKwh != null
+          ? formatKwh1(previous.importKwh) + " kWh imported from grid"
+          : "Grid import history is unavailable"}
+      </div>
+      {!previous.complete && previous.importKwh != null ? (
+        <div className="mt-1 text-xs text-orange-300">
+          Partial data: {previous.daysAvailable} of {previous.daysTotal} days available
+        </div>
+      ) : null}
+      <div className="mt-3 border-t border-white/10 pt-3">
+        <Split
+          label={"Last calendar month · " + monthTitle(month.period)}
+          value={month.importKwh != null
+            ? formatKwh1(month.importKwh) + " kWh · " + formatPeso(month.costPhp ?? 0) + (month.complete ? "" : " (partial)")
+            : "Unavailable"}
+        />
+      </div>
+      <div className={cn("mt-2 text-[11px]", demo ? "text-amber-300" : "text-muted-foreground")}>
+        {sourceLabel} · {formatPeso(report.tariffPhp)}/kWh
+      </div>
     </CardShell>
   );
 }

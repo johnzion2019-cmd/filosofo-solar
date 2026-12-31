@@ -425,10 +425,15 @@ export function pickDataListValue(values: Map<string, number>, keys: readonly st
 }
 
 export function stationDailyHistoryRange(now: number, timeZone: string): { startAt: string; endAt: string } {
-  // Inclusive end is tomorrow so Deye returns the in-progress today bucket.
+  // Deye excludes endAt, so tomorrow is needed to include today's bucket.
+  // On the last day of a month, tomorrow is in a month that hasn't started,
+  // and Deye returns an empty result for the whole request. End on today then:
+  // closed days are restored, and today's values come from live polling.
+  const today = zonedParts(now, timeZone).ymd;
+  const tomorrow = new Date(Date.parse(today + "T00:00:00Z") + 86_400_000).toISOString().slice(0, 10);
   return {
     startAt: zonedParts(now - 28 * 86_400_000, timeZone).ymd,
-    endAt: zonedParts(now + 86_400_000, timeZone).ymd,
+    endAt: tomorrow.slice(0, 7) !== today.slice(0, 7) ? today : tomorrow,
   };
 }
 

@@ -14,6 +14,7 @@ import {
   type StoredToken,
 } from "@/lib/deye";
 import { errorMessage } from "@/lib/utils";
+import { previousCycleWindow, saveDeyeHistoryImport, shiftDate } from "@/lib/grid-import";
 import { energyRows, insertSnapshot, insertSnapshots, upsertEnergy } from "@/lib/repo";
 import { recomputeDay, runAlerts } from "@/lib/runtime";
 import { zonedParts } from "@/lib/time";
@@ -253,23 +254,10 @@ export async function syncDeyeHistory(db: AppDb): Promise<{ snapshots: number; d
         snapshots = samples.length;
       }
     }
-    const range = stationDailyHistoryRange(Date.now(), cfg.timeZone);
-    const daily = await client.stationHistory(stationId, 2, range.startAt, range.endAt);
-    for (const row of parseStationHistory(daily, 2).energy) {
-      insertEnergyRow(db, row);
-      days += 1;
+    const history = await syncStationEnergyHistory(db, cfg, client, stationId);
+    days = history.days;
+    months = history.months;
     }
-    try {
-      const monthsRange = stationMonthlyHistoryRange(Date.now(), cfg.timeZone);
-      const monthly = await client.stationHistory(stationId, 3, monthsRange.startAt, monthsRange.endAt);
-      for (const row of parseStationHistory(monthly, 3).energy) {
-        insertEnergyRow(db, row);
-        months += 1;
-      }
-    } catch (error) {
-      console.error("Deye monthly history sync failed:", error instanceof Error ? error.message : error);
-    }
-  }
   saveDeyeStatus(db, true, null);
   return { snapshots, days, months };
 }
@@ -284,11 +272,90 @@ function insertEnergyRow(db: AppDb, row: ReturnType<typeof parseStationHistory>[
     exportKwh: row.exportKwh ?? 0,
     socClose: row.soc ?? null,
   });
+  saveDeyeHistoryImport(db, row.grain, row.period, row.importKwh);
+}
+
+type DateRange = { startAt: string; endAt: string };
+
+/** Daily requests covering the recent window and the entire previous billing cycle. */
+export function dailyHistoryChunks(now: number, timeZone: string, cycleStartDay: number): DateRange[] {
+  const recent = stationDailyHistoryRange(now, timeZone);
+  const previous = previousCycleWindow(now, timeZone, cycleStartDay);
+  const ranges: DateRange[] = [recent];
+  let cursor = previous.startYmd;
+  while (cursor < recent.startAt) {
+    const next = shiftDate(cursor, 30);
+    const endAt = next < recent.startAt ? next : recent.startAt;
+    ranges.push({ startAt: cursor, endAt });
+    cursor = endAt;
+  }
+  const chunks: DateRange[] = [];
+  for (const range of ranges) {
+    let startAt = range.startAt;
+    // Keep each request within a year; the exclusive end may be January 1.
+    while (startAt < range.endAt) {
+      const yearBoundary = String(Number(startAt.slice(0, 4)) + 1) + "-01-01";
+      const endAt = range.endAt < yearBoundary ? range.endAt : yearBoundary;
+      chunks.push({ startAt, endAt });
+      startAt = endAt;
+    }
+  }
+  return chunks;
+}
+
+async function syncStationEnergyHistory(
+  db: AppDb,
+  cfg: ResolvedConfig,
+  client: DeyeClient,
+  stationId: number,
+): Promise<{ days: number; months: number }> {
+  const now = Date.now();
+  const today = zonedParts(now, cfg.timeZone).ymd;
+  // Deye Cloud rejects daily windows longer than 31 days.
+  const chunks = dailyHistoryChunks(now, cfg.timeZone, cfg.billingCycleStartDay);
+  const savedDays = new Set<string>();
+  let days = 0;
+  let dailyError: unknown = null;
+
+  for (let index = 0; index < chunks.length; index += 1) {
+    const range = chunks[index];
+    try {
+      let body = await client.stationHistory(stationId, 2, range.startAt, range.endAt);
+      let rows = parseStationHistory(body, 2).energy;
+      // If Deye returns nothing for a window ending tomorrow, recover closed days.
+      if (index === 0 && rows.length === 0 && range.endAt > today && range.startAt < today) {
+        body = await client.stationHistory(stationId, 2, range.startAt, today);
+        rows = parseStationHistory(body, 2).energy;
+      }
+      for (const row of rows) {
+        insertEnergyRow(db, row);
+        days += 1;
+        savedDays.add(row.period);
+      }
+    } catch (error) {
+      console.error("Deye daily history sync failed (" + range.startAt + " to " + range.endAt + "):", error instanceof Error ? error.message : error);
+      if (dailyError == null) dailyError = error;
+    }
+  }
+
+  let months = 0;
+  try {
+    const monthsRange = stationMonthlyHistoryRange(now, cfg.timeZone);
+    const monthly = await client.stationHistory(stationId, 3, monthsRange.startAt, monthsRange.endAt);
+    for (const row of parseStationHistory(monthly, 3).energy) {
+      insertEnergyRow(db, row);
+      months += 1;
+    }
+  } catch (error) {
+    console.error("Deye monthly history sync failed:", error instanceof Error ? error.message : error);
+  }
+  if (dailyError != null && savedDays.size === 0 && months === 0) throw dailyError;
+  return { days, months };
 }
 
 const HISTORY_INTERVAL_MS = 12 * 60_000;
 
-type DailySyncState = { at: number; inflight?: Promise<{ days: number; months: number; skipped?: boolean }> };
+type DailySyncState = { at: number; key?: string; inflight?: Promise<{ days: number; months: number; skipped?: boolean }> };
 
 const globalForHistory = globalThis as unknown as { filosofoDailySync?: DailySyncState };
 
@@ -309,25 +376,7 @@ export async function syncDeyeEnergyHistory(db: AppDb): Promise<{ days: number; 
   const client = clientFor(db, cfg);
   const stationId = await resolveStationId(db, getConfig(db), client);
   if (!stationId) return { days: 0, months: 0 };
-  // Deye Cloud rejects inclusive windows longer than 31 days ("should be within 31 days").
-  const range = stationDailyHistoryRange(Date.now(), cfg.timeZone);
-  let days = 0;
-  const daily = await client.stationHistory(Number(stationId), 2, range.startAt, range.endAt);
-  for (const row of parseStationHistory(daily, 2).energy) {
-    insertEnergyRow(db, row);
-    days += 1;
-  }
-  let months = 0;
-  try {
-    const monthsRange = stationMonthlyHistoryRange(Date.now(), cfg.timeZone);
-    const monthly = await client.stationHistory(Number(stationId), 3, monthsRange.startAt, monthsRange.endAt);
-    for (const row of parseStationHistory(monthly, 3).energy) {
-      insertEnergyRow(db, row);
-      months += 1;
-    }
-  } catch (error) {
-    console.error("Deye monthly history sync failed:", error instanceof Error ? error.message : error);
-  }
+  const { days, months } = await syncStationEnergyHistory(db, cfg, client, Number(stationId));
   saveDeyeStatus(db, true, null);
   return { days, months };
 }
@@ -343,14 +392,19 @@ export async function ensureDeyeDailyHistory(
   const recentFrom = zonedParts(now - 28 * 86_400_000, cfg.timeZone).ymd;
   const recentDays = energyRows(db, "deye", "day", recentFrom).length;
   const missingHistory = recentDays < 14;
-  if (!options?.force && !missingHistory && state.at > 0 && now - state.at < HISTORY_INTERVAL_MS) {
-    return { days: 0, months: 0, skipped: true };
+  const key = zonedParts(now, cfg.timeZone).ymd + ":" + cfg.billingCycleStartDay;
+  if (!options?.force && state.at > 0 && state.key === key) {
+    const interval = missingHistory ? 60_000 : HISTORY_INTERVAL_MS;
+    if (now - state.at < interval) {
+      return { days: 0, months: 0, skipped: true };
+    }
   }
   if (state.inflight) return state.inflight;
   const inflight = (async () => {
     try {
       const result = await syncDeyeEnergyHistory(db);
       state.at = Date.now();
+      state.key = key;
       if (result.days > 0 || result.months > 0) {
         console.info(`Deye history synced: ${result.days} day(s), ${result.months} month(s)`);
       } else {

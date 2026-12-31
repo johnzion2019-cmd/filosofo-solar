@@ -1,6 +1,7 @@
 import { estimateBatteryRuntime } from "@/lib/battery";
 import { billEstimate, CO2_KG_PER_KWH, cycleWindow, directSolarKwh, savingsPhp, selfConsumptionPct } from "@/lib/billing";
 import { buildPayback } from "@/lib/payback";
+import { buildGridImportReport, previousCycleWindow } from "@/lib/grid-import";
 import { buildPlantRecords } from "@/lib/records";
 import { addEnergyTotals, buildEarningsReport, DEFAULT_FEED_IN_PHP, mergeEnergyTotals } from "@/lib/earnings";
 import { getConfig } from "@/lib/config";
@@ -121,7 +122,9 @@ export async function buildDashboard(db: AppDb) {
     liveMonths[period] = liveMonthEnergy(db, energySource, period, todayYmd, today);
   }
   const liveDays: Record<string, EnergyTotals> = {};
-  const dailyFrom = zonedParts(energyNow - 31 * 86_400_000, cfg.timeZone).ymd;
+  const rollingFrom = zonedParts(energyNow - 31 * 86_400_000, cfg.timeZone).ymd;
+  const previousStart = previousCycleWindow(energyNow, cfg.timeZone, cfg.billingCycleStartDay).startYmd;
+  const dailyFrom = previousStart < rollingFrom ? previousStart : rollingFrom;
   for (const row of energyRows(db, energySource, "day", dailyFrom)) {
     liveDays[row.period] = row;
   }
@@ -134,6 +137,24 @@ export async function buildDashboard(db: AppDb) {
     liveMonths,
     liveDays,
     accrueLiveMonths: energySource === "deye",
+  });
+  const gridImport = buildGridImportReport(db, {
+    source: energySource,
+    now: energyNow,
+    timeZone: cfg.timeZone,
+    cycleStartDay: cfg.billingCycleStartDay,
+    tariffPhp: cfg.tariffPhp,
+    monthPeriods: earnings.monthly.map((month) => month.period),
+  });
+  earnings.monthly = earnings.monthly.map((month) => {
+    const imported = gridImport.months[month.period];
+    return {
+      ...month,
+      importKwh: imported?.importKwh ?? null,
+      importCostPhp: imported?.costPhp ?? null,
+      importSource: imported?.source ?? "unavailable",
+      importComplete: imported?.complete ?? false,
+    };
   });
   const cycle = cycleWindow(status.clockNow, cfg.timeZone, cfg.billingCycleStartDay);
   let cycleGenerated = 0;
@@ -182,6 +203,7 @@ export async function buildDashboard(db: AppDb) {
     directKwh: directSolarKwh(today.productionKwh, today.chargeKwh, today.exportKwh),
     todaySavingsPhp: earnings.today.consumptionSavingsPhp,
     earnings,
+    gridImport,
     peak: { w: peakW, ts: peakTs },
     cycle: {
       label: cycle.label,

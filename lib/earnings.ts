@@ -62,6 +62,11 @@ export type MonthlyEarnings = {
   totalPhp: number;
   chargedEnergyKwh: number | null;
   source: "seeded" | "live" | "seeded+live";
+  /** Grid import, independent of the savings source. Null means unavailable. */
+  importKwh?: number | null;
+  importCostPhp?: number | null;
+  importSource?: "deye" | "demo" | "bridge" | "unavailable";
+  importComplete?: boolean;
 };
 
 export type EarningsReport = {

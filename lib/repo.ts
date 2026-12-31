@@ -70,6 +70,13 @@ export function migrate(db: AppDb): void {
       PRIMARY KEY (period, grain, source)
     );
 
+    CREATE TABLE IF NOT EXISTS deye_history_imports (
+      period TEXT NOT NULL,
+      grain TEXT NOT NULL,
+      import_kwh REAL NOT NULL,
+      PRIMARY KEY (period, grain)
+    );
+
     CREATE TABLE IF NOT EXISTS alerts (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       ts INTEGER NOT NULL,

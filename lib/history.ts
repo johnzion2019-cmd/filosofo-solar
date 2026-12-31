@@ -116,7 +116,19 @@ export function buildHistory(db: AppDb, source: DataSource, range: HistoryRange,
     months.set(key, point);
   }
   for (const row of energyRows(db, source, "month", startMonth)) {
-    if (months.has(row.period)) continue;
+    const existing = months.get(row.period);
+    if (existing) {
+      // Daily cache can cover only part of a month after a restart.
+      if (source !== "deye" || (row.loadKwh <= 0 && row.productionKwh <= 0)) continue;
+      months.set(row.period, {
+        ...existing,
+        pv: Math.max(existing.pv, row.productionKwh),
+        load: Math.max(existing.load, row.loadKwh),
+        grid: row.loadKwh >= existing.load ? row.importKwh - row.exportKwh : existing.grid,
+        battery: row.loadKwh >= existing.load ? row.dischargeKwh - row.chargeKwh : existing.battery,
+      });
+      continue;
+    }
     const ts = Date.parse(`${row.period}-01T00:00:00Z`);
     months.set(row.period, {
       ts,

@@ -1,5 +1,6 @@
 import type { BatteryRuntime } from "@/lib/battery";
 import type { EarningsReport } from "@/lib/earnings";
+import type { GridImportReport } from "@/lib/grid-import";
 import type { SolarForecast } from "@/lib/forecast";
 import type { Payback } from "@/lib/payback";
 import type { PlantRecords } from "@/lib/records";
@@ -32,6 +33,7 @@ export type DashboardData = {
   directKwh: number;
   todaySavingsPhp: number;
   earnings: EarningsReport;
+  gridImport?: GridImportReport;
   batteryRuntime: BatteryRuntime;
   payback: Payback;
   peak: { w: number; ts: number };
